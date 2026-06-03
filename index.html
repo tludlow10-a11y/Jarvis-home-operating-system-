@@ -512,7 +512,29 @@ function notify(msg,type=''){const el=document.createElement('div');el.className
 // ── SETTINGS ─────────────────────────────────────────
 function openSetting(){document.getElementById('s-ant').value=antKey;document.getElementById('s-loc').value=weatherLoc;document.getElementById('s-tts').checked=ttsOn;document.getElementById('s-mode').value=personality;document.getElementById('s-ai').value=currentAI;document.getElementById('settings').classList.remove('gone');}
 function closeSetting(){document.getElementById('settings').classList.add('gone');}
-function saveSettings(){antKey=document.getElementById('s-ant').value.trim();weatherLoc=document.getElementById('s-loc').value.trim()||'Melbourne, AU';ttsOn=document.getElementById('s-tts').checked;personality=document.getElementById('s-mode').value;const newAI=document.getElementById('s-ai').value;localStorage.setItem('j_ant',antKey);localStorage.setItem('j_loc',weatherLoc);localStorage.setItem('j_tts',ttsOn);localStorage.setItem('j_personality',personality);localStorage.setItem('j_brief',document.getElementById('s-brief').checked);closeSetting();notify('SETTINGS SAVED');fetchWeather();if(newAI!==currentAI)switchAI(newAI);}
+function saveSettings(){
+  const rawKey=document.getElementById('s-ant').value.trim();
+  antKey=rawKey;
+  weatherLoc=document.getElementById('s-loc').value.trim()||'Melbourne, AU';
+  ttsOn=document.getElementById('s-tts').checked;
+  personality=document.getElementById('s-mode').value;
+  const newAI=document.getElementById('s-ai').value;
+  localStorage.setItem('j_ant',antKey);
+  localStorage.setItem('j_loc',weatherLoc);
+  localStorage.setItem('j_tts',String(ttsOn));
+  localStorage.setItem('j_personality',personality);
+  localStorage.setItem('j_ai',newAI);
+  localStorage.setItem('j_brief',String(document.getElementById('s-brief').checked));
+  closeSetting();
+  notify('SETTINGS SAVED — API KEY ACTIVE','');
+  fetchWeather();
+  if(newAI!==currentAI)switchAI(newAI);
+  else{
+    const aiName=currentAI==='friday'?'FRIDAY':'JARVIS';
+    addMsg('j',aiName+' v5.0 online, '+(currentAI==='friday'?'boss':'sir')+'. All systems nominal.');
+    if(ttsOn)speak(aiName+' online.');
+  }
+}
 function setTheme(col,el){document.documentElement.style.setProperty('--arc',col);document.querySelectorAll('.swatch').forEach(s=>s.classList.remove('active'));if(el)el.classList.add('active');localStorage.setItem('j_theme',col);notify('THEME UPDATED','');}
 
 // ── WEATHER ──────────────────────────────────────────
@@ -596,45 +618,50 @@ function getSysPrompt(){
 
 // ── AI CALL ──────────────────────────────────────────
 async function callAI(msg,imageBase64=null,imageType=null){
-  if(!antKey){notify('ADD API KEY IN SETTINGS ⚙','w');addMsg('Please add your Anthropic API key in Settings ⚙.','j');return;}
-  const typing=document.getElementById('typing');typing.classList.add('on');setWaveState('idle');
+  // Always read fresh from localStorage in case it was just saved
+  const key=localStorage.getItem('j_ant')||antKey||'';
+  if(!key||key.length<10){
+    notify('ADD API KEY IN SETTINGS ⚙','w');
+    addMsg('Please add your Anthropic API key in Settings ⚙, sir.','j');
+    return;
+  }
+  antKey=key;
+  const addr=currentAI==='friday'?'boss':'sir';
+  const typing=document.getElementById('typing');
+  typing.classList.add('on');
+  let sysPrompt='';
+  try{sysPrompt=getSysPrompt();}catch(e){sysPrompt='You are JARVIS, Tony Stark AI assistant. Be helpful and concise.';}
+  const msgs=history.slice(-12).filter(m=>m.role==='user'||m.role==='assistant');
   try{
-    // Try Vercel proxy first, fall back to direct Anthropic call
-    let data;
-    try{
-      const body={apiKey:antKey,system:getSysPrompt(),messages:history.slice(-12).filter(m=>m.role!=='system')};
-      if(imageBase64){body.imageBase64=imageBase64;body.imageType=imageType;}
-      const res=await fetch('/api/chat',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(body)});
-      if(!res.ok) throw new Error('Proxy '+res.status);
-      data=await res.json();
-    }catch(proxyErr){
-      // Fall back to direct Anthropic API call
-      console.warn('Proxy failed, trying direct:', proxyErr.message);
-      let msgs=history.slice(-12).filter(m=>m.role!=='system');
-      if(imageBase64&&msgs.length>0){
-        const last=msgs[msgs.length-1];
-        msgs=[...msgs.slice(0,-1),{role:last.role,content:[{type:'image',source:{type:'base64',media_type:imageType||'image/jpeg',data:imageBase64}},{type:'text',text:last.content}]}];
-      }
-      const res=await fetch('https://api.anthropic.com/v1/messages',{
-        method:'POST',
-        headers:{'Content-Type':'application/json','x-api-key':antKey,'anthropic-version':'2023-06-01','anthropic-dangerous-direct-browser-access':'true'},
-        body:JSON.stringify({model:'claude-sonnet-4-5',max_tokens:500,system:getSysPrompt(),messages:msgs})
-      });
-      data=await res.json();
-    }
+    const res=await fetch('https://api.anthropic.com/v1/messages',{
+      method:'POST',
+      headers:{
+        'Content-Type':'application/json',
+        'x-api-key':key,
+        'anthropic-version':'2023-06-01',
+        'anthropic-dangerous-direct-browser-access':'true'
+      },
+      body:JSON.stringify({
+        model:'claude-sonnet-4-5',
+        max_tokens:500,
+        system:sysPrompt,
+        messages:msgs.length>0?msgs:[{role:'user',content:msg||'Hello'}]
+      })
+    });
+    const data=await res.json();
     typing.classList.remove('on');
     if(data.error){
-      const errMsg=data.error.message||JSON.stringify(data.error);
-      notify('API ERROR','e');
-      addMsg(`System error, ${currentAI==='friday'?'boss':'sir'}: ${errMsg.substring(0,80)}`,'j');
+      notify('API ERROR: '+(data.error.message||'').substring(0,40),'e');
+      addMsg('API error, '+addr+': '+(data.error.message||'Check your API key.'),'j');
       setWaveState('idle');return;
     }
     const reply=data.content?.[0]?.text||'No response.';
-    addMsg(reply,'j');if(ttsOn)speak(reply);
+    addMsg(reply,'j');
+    if(ttsOn)speak(reply);
   }catch(e){
     typing.classList.remove('on');
-    notify('CONNECTION ERROR: '+e.message.substring(0,40),'e');
-    addMsg(`Cannot reach neural network, ${currentAI==='friday'?'boss':'sir'}. Check your connection and API key.`,'j');
+    notify('ERROR: '+e.message.substring(0,40),'e');
+    addMsg('Network error, '+addr+': '+e.message,'j');
     setWaveState('idle');
   }
 }
